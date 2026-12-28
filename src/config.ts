@@ -22,7 +22,7 @@ export type RunMode = 'disabled' | 'readonly' | 'manual' | 'auto'
 export const RUN_MODES: readonly RunMode[] = ['disabled', 'readonly', 'manual', 'auto']
 export const LINK_MODES: readonly LinkMode[] = ['virtual', 'real']
 
-export const Config: z<Settings> = z.object({
+export const Config = z.object({
   mode: z
     .union([z.const('disabled'), z.const('readonly'), z.const('manual'), z.const('auto')])
     .default('manual')
@@ -77,7 +77,7 @@ export interface Settings {
 }
 
 /** Settings as the agent-facing surface reads them: an unresolved snapshot. */
-export type SettingsView = Partial<Settings>
+export type SettingsView = Partial<Settings> | ReturnType<typeof Config>
 
 /** The defaults above, as a plain object; avoids a schema parse when no settings service exists. */
 export const SETTINGS_DEFAULTS: Settings = {

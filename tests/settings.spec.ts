@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { apply } from '../src/index.ts'
 import { Config, SETTINGS_DEFAULTS, resolveSettings } from '../src/config.ts'
 
-it('persists settings through the DSH 0.2 profile entry and keeps failed writes out of memory', async () => {
+it('persists settings through the DSH 0.2+ profile entry and keeps failed writes out of memory', async () => {
   expect(Config.dict?.capture_interval_ms?.meta.volatile).toBe(true)
   expect(resolveSettings(Config({ ...SETTINGS_DEFAULTS, link_mode: 'real', capture_interval_ms: 1600 }))).toMatchObject({
     link_mode: 'real', capture_interval_ms: 1600,
@@ -15,8 +15,10 @@ it('persists settings through the DSH 0.2 profile entry and keeps failed writes 
   const update = vi.fn(async (_ns: string, _patch: object) => {
     if (rejectWrite) throw new Error('write refused')
   })
+  let notify: ((ns: string) => void) | undefined
+  const current = Config({ ...SETTINGS_DEFAULTS, capture_interval_ms: 0 })
   const settings = {
-    describe: () => ++describeCalls === 1 ? [] : [{ ns: 'dsh-computer-user', value: SETTINGS_DEFAULTS }],
+    describe: () => ++describeCalls === 1 ? [] : [{ ns: 'dsh-computer-user', value: current }],
     update,
   }
   const ctx = {
@@ -25,7 +27,10 @@ it('persists settings through the DSH 0.2 profile entry and keeps failed writes 
     inject: (services: string[], callback: (value: unknown) => void) => {
       if (services.includes('settings')) callback({ settings })
     },
-    on: () => () => undefined,
+    on: (name: string, fn: (ns: string) => void) => {
+      if (name === 'settings/document-updated') notify = fn
+      return () => undefined
+    },
     connection: { fetch: { register: (route: { path: string; fetch: (request: Request) => Promise<Response> | Response }) => {
       routes.set(route.path, route.fetch)
       return async () => undefined
@@ -33,7 +38,7 @@ it('persists settings through the DSH 0.2 profile entry and keeps failed writes 
     logger: { warn: (message: string) => warnings.push(message) },
   } as unknown as Context
 
-  await apply(ctx, { ...SETTINGS_DEFAULTS, capture_interval_ms: 0 })
+  await apply(ctx, current)
   expect(warnings).toEqual([])
   const route = routes.get('/api/computer-user/settings')!
   const post = (linkMode: string) => route(new Request('http://localhost/api/computer-user/settings', {
@@ -42,6 +47,7 @@ it('persists settings through the DSH 0.2 profile entry and keeps failed writes 
   }))
   const get = () => route(new Request('http://localhost/api/computer-user/settings'))
 
+  expect(await (await get()).json()).toMatchObject({ link_mode: 'virtual', capture_interval_ms: 0 })
   expect((await post('real')).status).toBe(200)
   expect(update).toHaveBeenCalledWith('dsh-computer-user', { link_mode: 'real' })
   expect((await (await get()).json()).link_mode).toBe('real')
@@ -49,4 +55,10 @@ it('persists settings through the DSH 0.2 profile entry and keeps failed writes 
   rejectWrite = true
   expect((await post('virtual')).status).toBe(400)
   expect((await (await get()).json()).link_mode).toBe('real')
+
+  expect(notify).toBeDefined()
+  notify!('unrelated')
+  expect((await (await get()).json()).link_mode).toBe('real')
+  notify!('dsh-computer-user')
+  expect((await (await get()).json()).link_mode).toBe('virtual')
 })

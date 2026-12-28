@@ -29,7 +29,7 @@
 import { resolve as pathResolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
-import { Config, NS, resolveSettings, type LinkMode, type RunMode, type Settings } from './config.ts'
+import { Config, NS, resolveSettings, type LinkMode, type RunMode, type Settings, type SettingsView } from './config.ts'
 import { createComputerTools } from './tools.ts'
 import { capturePath, createRealPort, createVirtualPort, toFrame, type DesktopPort } from './ports.ts'
 import { VirtualSession, type Frame, type SessionFrame } from './session.ts'
@@ -193,7 +193,7 @@ function eventStream(session: VirtualSession, request: Request, after: number): 
  * @param ctx - host context carrying `connection` and `tools`.
  * @param config - resolved plugin config (schema defaults already applied).
  */
-export async function apply(ctx: Context, config: Settings): Promise<void> {
+export async function apply(ctx: Context, config: SettingsView): Promise<void> {
   const session = new VirtualSession()
   const captures = new CaptureRetention()
   const approvedSessions = new Set<string>()
@@ -302,13 +302,16 @@ export async function apply(ctx: Context, config: Settings): Promise<void> {
   try {
     ctx.inject(['settings'], (sctx) => {
       try {
-        const service = sctx.settings as unknown as {
-          register?: typeof sctx.settings.register
-          describe?: () => Array<{ ns: string; value: unknown }>
-          update?: (ns: string, patch: object) => Promise<void>
+        // Legacy profiles used a namespace registration, absent from current SettingsForms.
+        const service = sctx.settings as typeof sctx.settings & {
+          register?(ns: string, schema: typeof Config, options: { base: SettingsView }): {
+            get(): SettingsView
+            update(patch: object): Promise<void>
+            watch(listener: (next: SettingsView) => void): void
+          }
         }
         if (typeof service.register === 'function') {
-          const scope = sctx.settings.register(NS, Config, { base: config })
+          const scope = service.register(NS, Config, { base: config })
           settings = resolveSettings(scope.get())
           persist = (patch) => scope.update(patch)
           scope.watch((next) => {
@@ -317,20 +320,20 @@ export async function apply(ctx: Context, config: Settings): Promise<void> {
             restartCaptureLoop()
           })
         } else if (typeof service.describe === 'function' && typeof service.update === 'function') {
-          // DSH 0.2 projects each Loader entry as a settings form. The entry id,
+          // DSH 0.2+ projects each Loader entry as a settings form. The entry id,
           // rather than the old standalone namespace, is the write target. A
           // plugin's apply() can run before the Loader publishes its descriptor,
           // so resolve it when a write arrives, after startup has settled.
           const initial = service.describe().find(item => item.ns === name || item.ns === NS)
           if (initial) settings = resolveSettings(initial.value as Settings)
           persist = async (patch) => {
-            const entry = service.describe!().find(item => item.ns === name || item.ns === NS)
+            const entry = service.describe().find(item => item.ns === name || item.ns === NS)
             if (!entry) throw new Error(`settings entry ${name} is not available yet`)
-            await service.update!(entry.ns, patch)
+            await service.update(entry.ns, patch)
           }
           ctx.on('settings/document-updated', (ns) => {
             if (String(ns) !== name && String(ns) !== NS) return
-            const entry = service.describe!().find(item => item.ns === name || item.ns === NS)
+            const entry = service.describe().find(item => item.ns === name || item.ns === NS)
             if (!entry) return
             settings = resolveSettings(entry.value as Settings)
             invalidatePort()
